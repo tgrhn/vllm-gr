@@ -11,6 +11,8 @@ from pathlib import Path
 
 from vllm_gr.config.schema import ConfigFieldSpec
 
+DEFAULT_SID_STAGE_PREFIXES = ("<s_a_", "<s_b_", "<s_c_")
+
 CONSTRAINT_TABLE_FORMAT = "constraint_table_v1"
 MULTI_TRIE_CONSTRAINT_TABLE_FORMAT = "constraint_table_v2"
 CONSTRAINT_TABLE_MAX_DECODE_STEPS = 3
@@ -452,6 +454,16 @@ class GRConfig:
     )
     """Opt into catalog-free NPU SA/SB/SC domains and stage-local probabilities."""
 
+    beam_sid_stage_prefixes: tuple[str, str, str] = field(
+        default=DEFAULT_SID_STAGE_PREFIXES,
+        metadata={
+            "gr": ConfigFieldSpec(
+                "validate_beam_sid_stage_prefixes",
+                canonical_path=("gr", "sid_stage_prefixes"),
+            )
+        },
+    )
+
     beam_adapter_cache_enabled: bool = field(
         default=False,
         metadata={
@@ -503,6 +515,11 @@ class GRConfig:
                 )
         constraint = self.constraint
         unconstrained = constraint is not None and constraint.mode is ConstraintMode.NONE
+        if (
+            self.beam_sid_stage_prefixes != DEFAULT_SID_STAGE_PREFIXES
+            and not self.beam_sid_stage_vocab
+        ):
+            raise ValueError("gr.sid_stage_prefixes requires gr.sid_stage_vocab")
         if self.beam_sid_stage_vocab and (
             not unconstrained
             or self.beam_worker_decision is not True

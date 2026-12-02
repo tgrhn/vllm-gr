@@ -19,7 +19,7 @@ import torch
 from vllm_gr.constraints.backend import ConstraintOutput
 from vllm_gr.ops.npu.unconstrained_topk import select_unconstrained_candidates
 
-_SID_TOKEN = re.compile(r"<s_([abc])_([0-9]+)>")
+from vllm_gr.config.models import DEFAULT_SID_STAGE_PREFIXES
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,13 +41,17 @@ class NPUSIDStageVocab:
 
 
 def build_sid_stage_vocab(
-    tokenizer: Any, vocab_size: int, device: torch.device | str
+    tokenizer: Any,
+    vocab_size: int,
+    device: torch.device | str,
+    *,
+    prefixes: tuple[str, str, str] = DEFAULT_SID_STAGE_PREFIXES,
 ) -> NPUSIDStageVocab:
     """Validate tokenizer IDs on the host once, then publish device maps.
 
     IDs need not be contiguous and families need not have equal sizes. The
-    exact spelling is ``<s_a_N>``, ``<s_b_N>``, or ``<s_c_N>`` with an ASCII
-    decimal index. Duplicate IDs or duplicate numeric names are rejected,
+    spelling is a configured prefix followed by an ASCII
+    decimal index and a closing angle bracket. Duplicate IDs or duplicate numeric names are rejected,
     rather than silently changing normalization or tie ordering.
     """
     if type(vocab_size) is not int or vocab_size < 1:
@@ -58,13 +62,15 @@ def build_sid_stage_vocab(
     vocabulary = get_vocab()
     if not isinstance(vocabulary, Mapping):
         raise TypeError("tokenizer.get_vocab() must return a token-to-ID mapping")
-    stages: dict[str, list[int]] = {family: [] for family in "abc"}
+    prefix_pattern = "|".join(re.escape(prefix) for prefix in prefixes)
+    sid_token = re.compile(rf"({prefix_pattern})([0-9]+)>")
+    stages: dict[str, list[int]] = {prefix: [] for prefix in prefixes}
     seen_ids: dict[int, str] = {}
     seen_names: set[tuple[str, int]] = set()
     for token, token_id in vocabulary.items():
         if not isinstance(token, str):
             raise TypeError("tokenizer vocabulary keys must be strings")
-        match = _SID_TOKEN.fullmatch(token)
+        match = sid_token.fullmatch(token)
         if match is None:
             continue
         if type(token_id) is not int or not 0 <= token_id < vocab_size:
@@ -91,7 +97,9 @@ def build_sid_stage_vocab(
         return torch.tensor(sorted(stages[family]), dtype=torch.int64, device=device)
 
     return NPUSIDStageVocab(
-        vocab_size, max(map(len, stages.values())), (ids("a"), ids("b"), ids("c"))
+        vocab_size,
+        max(map(len, stages.values())),
+        (ids(prefixes[0]), ids(prefixes[1]), ids(prefixes[2])),
     )
 
 

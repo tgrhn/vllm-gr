@@ -207,6 +207,17 @@ def validate_enable_short_suffix_attention(value: object) -> bool:
     return value
 
 
+def validate_beam_sid_stage_prefixes(value: object) -> tuple[str, str, str]:
+    if (
+        not isinstance(value, (list, tuple))
+        or len(value) != 3
+        or any(not isinstance(prefix, str) or not prefix.endswith("_") for prefix in value)
+        or len(set(value)) != 3
+    ):
+        raise ValueError("gr.sid_stage_prefixes requires three distinct strings ending in '_'")
+    return value[0], value[1], value[2]
+
+
 def validate_beam_sid_stage_vocab(value: object) -> bool:
     if not isinstance(value, bool):
         raise TypeError("beam.sid_stage_vocab must be a boolean")

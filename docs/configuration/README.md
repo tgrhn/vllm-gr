@@ -245,8 +245,15 @@ startup file.
 configuration requires a mapping to carry the GR snapshot.
 
 For NPU SID-stage vocabulary execution through this native API, set
-`gr.worker_decision: true` explicitly in the YAML passed to `load_gr_config()`,
-along with `gr.sid_stage_vocab: true`, `gr.constraint_mode: none` and
+`gr.worker_decision: true` explicitly in the YAML passed to `load_gr_config()`.
+
+For tokenizers with different three-stage SID names, set
+`gr.sid_stage_prefixes` to three distinct prefixes in decode order, such as
+`["<item_coarse_", "<item_mid_", "<item_fine_"]`. Each prefix ends in an
+underscore and matches tokens followed by an ASCII decimal index and `>`.
+The default prefixes remain `<s_a_`, `<s_b_` and `<s_c_`.
+
+Enable this mode with `gr.sid_stage_vocab: true`, `gr.constraint_mode: none` and
 `gr.max_decode_steps` of at most 3. The loader validates the GR settings before
 `AsyncEngineArgs` is constructed. GR serve and `GRLLM` supply the Ascend
 integration's worker-decision default before that validation.

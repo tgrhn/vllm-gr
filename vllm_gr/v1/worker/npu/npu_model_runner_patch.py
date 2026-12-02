@@ -84,7 +84,12 @@ def make_patched_load_model(original: Callable[..., Any]) -> Callable[..., Any]:
             tokenizer = cached_tokenizer_from_config(self.model_config)
             if tokenizer is None:
                 raise ValueError("beam.sid_stage_vocab requires tokenizer initialization")
-            stage_vocab = build_sid_stage_vocab(tokenizer, _runner_vocab_size(self), self.device)
+            stage_vocab = build_sid_stage_vocab(
+                tokenizer,
+                _runner_vocab_size(self),
+                self.device,
+                prefixes=config.beam_sid_stage_prefixes,
+            )
             projection = install_npu_sid_stage_projection(self, stage_vocab)
             memory_usage = (
                 base_memory_usage
