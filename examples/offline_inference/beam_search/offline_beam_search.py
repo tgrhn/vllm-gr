@@ -41,6 +41,11 @@ def parse_args(*, quickstart: bool = False) -> argparse.Namespace:
         help="Device backend for the Beam example (CUDA or NPU)",
     )
     parser.add_argument(
+        "--no-sid-boundaries",
+        action="store_true",
+        help="Do not append SID begin/end tokens to Beam requests or results.",
+    )
+    parser.add_argument(
         "--prompt",
         type=Path,
         help=f'UTF-8 prompt file (default: "{DEFAULT_PROMPT}"; required for thinking modes)',
@@ -84,7 +89,7 @@ def parse_args(*, quickstart: bool = False) -> argparse.Namespace:
         "--input-len",
         type=int,
         default=None if quickstart else 1024,
-        help="Fixed prompt length including the SID begin token (optional in the quickstart)",
+        help="Fixed prompt length including the SID begin token when enabled",
     )
     parser.add_argument(
         "--generated-steps",
@@ -145,6 +150,8 @@ def parse_args(*, quickstart: bool = False) -> argparse.Namespace:
         help="Complete batches to profile; print only the last result (requires --profile-dir)",
     )
     args = parser.parse_args()
+    if args.no_sid_boundaries and (args.cot or args.enable_thinking):
+        parser.error("--no-sid-boundaries is only supported for direct Beam Search")
     if args.cot and args.enable_thinking:
         parser.error("--cot and --enable-thinking are separate modes; choose one")
     if args.constraint_backend == "npu" and (args.enable_thinking or args.cot):
@@ -378,6 +385,7 @@ def benchmark_beam_search(
         "beam_width": args.beam_width,
         "input_len": args.input_len,
         "generated_steps": args.generated_steps,
+        "sid_boundaries": not getattr(args, "no_sid_boundaries", False),
         "length_penalty": args.length_penalty,
         "max_model_len": args.max_model_len,
         "gpu_memory_utilization": args.gpu_memory_utilization,
@@ -454,19 +462,22 @@ def run_beam_search(
     return outputs, measured_runs
 
 
-def make_prompt(tokenizer: Any, path: Path | None, input_len: int | None) -> list[int]:
+def make_prompt(
+    tokenizer: Any, path: Path | None, input_len: int | None, add_begin: bool = True
+) -> list[int]:
     text = DEFAULT_PROMPT
     if path is not None:
         with path.open(encoding="utf-8", newline="") as prompt_file:
             text = prompt_file.read()
     source = tokenizer.encode(text, add_special_tokens=False)
     if input_len is None:
+        if not source and not add_begin:
+            raise ValueError("Beam Search requires a nonempty prompt without SID boundaries")
         return [int(token) for token in source]
 
-    # input_len includes the begin token appended by beam_search.
-    submitted_len = input_len - 1
+    submitted_len = input_len - int(add_begin)
     if submitted_len <= 0:
-        raise ValueError("--input-len must be at least 2")
+        raise ValueError(f"--input-len must be at least {1 + int(add_begin)}")
     if len(source) >= submitted_len:
         return [int(token) for token in source[-submitted_len:]]
     newline = tokenizer.encode("\n", add_special_tokens=False)
@@ -724,6 +735,8 @@ def run(args: argparse.Namespace, artifact_path: Path | None = None) -> None:
     # Candidate width K is the per-row top-k; None means it follows the beam
     # width (the pre-decoupling behaviour).
     candidate_width = args.candidate_width if args.candidate_width is not None else args.beam_width
+    use_boundaries = not getattr(args, "no_sid_boundaries", False)
+    reserved = 2 if use_boundaries else 0
     prompt_token_ids = None
     if getattr(args, "cot", False):
         from transformers import AutoTokenizer
@@ -744,17 +757,16 @@ def run(args: argparse.Namespace, artifact_path: Path | None = None) -> None:
         from transformers import AutoTokenizer
 
         tokenizer = AutoTokenizer.from_pretrained(str(args.model.resolve()), trust_remote_code=True)
-        prompt_token_ids = make_prompt(tokenizer, args.prompt, None)
-        # Reserve both SID boundary positions and all generated SID components.
-        prompt_limit = args.max_model_len - args.generated_steps - 2
+        prompt_token_ids = make_prompt(tokenizer, args.prompt, None, use_boundaries)
+        prompt_limit = args.max_model_len - args.generated_steps - reserved
         if len(prompt_token_ids) > prompt_limit:
             raise ValueError(
                 f"prompt has {len(prompt_token_ids)} tokens, but only {prompt_limit} fit "
                 f"within --max-model-len {args.max_model_len} with the SID budget"
             )
-        prefill_capacity = args.batch_size * (len(prompt_token_ids) + 2)
+        prefill_capacity = args.batch_size * (len(prompt_token_ids) + reserved)
     else:
-        prefill_capacity = args.batch_size * (args.input_len + 1)
+        prefill_capacity = args.batch_size * (args.input_len + int(use_boundaries))
 
     candidate_widths = [args.beam_width] + [candidate_width] * (args.generated_steps - 1)
     max_candidates = max(candidate_widths)
@@ -796,13 +808,12 @@ def run(args: argparse.Namespace, artifact_path: Path | None = None) -> None:
         beam_width=args.beam_width,
         dynamic_beam_widths=dynamic_widths,
         result_width=result_width,
-        # Public max_tokens includes the begin and end boundary positions.
-        max_tokens=args.generated_steps + 2,
+        max_tokens=args.generated_steps + reserved,
         temperature=0.0,
         ignore_eos=True,
         include_stop_str_in_output=True,
-        begin_token=BEGIN_TOKEN,
-        end_token=END_TOKEN,
+        begin_token=BEGIN_TOKEN if use_boundaries else None,
+        end_token=END_TOKEN if use_boundaries else None,
         length_penalty=args.length_penalty,
     )
 
@@ -815,8 +826,6 @@ def run(args: argparse.Namespace, artifact_path: Path | None = None) -> None:
         enable_prefix_caching=True,
         enable_chunked_prefill=False,
         max_model_len=args.max_model_len,
-        # The V1 input processor appends the begin token to every prompt, so a
-        # B-wide Prefill schedules B * (input_len + 1) tokens, not B * input_len.
         max_num_batched_tokens=max(args.max_model_len, prefill_capacity),
         max_num_seqs=max(args.beam_width, args.batch_size),
         max_logprobs=max_candidates,
@@ -829,7 +838,7 @@ def run(args: argparse.Namespace, artifact_path: Path | None = None) -> None:
             assert prompt_token_ids is not None
             print(f"mode=cot_beam input_tokens={len(prompt_token_ids)}; --input-len is not used")
         elif prompt_token_ids is None:
-            prompt_token_ids = make_prompt(tokenizer, args.prompt, args.input_len)
+            prompt_token_ids = make_prompt(tokenizer, args.prompt, args.input_len, use_boundaries)
         # Keep prefix caching enabled, but prevent duplicate batch rows from
         # sharing the same prompt block before their atomic Prefill completes.
         request_prompts = [
@@ -931,7 +940,7 @@ def run(args: argparse.Namespace, artifact_path: Path | None = None) -> None:
             print(f"request={request_index} returned_beams={len(sequences)}")
             for rank, sequence in enumerate(sequences[: args.print_beams]):
                 token_ids = [int(token) for token in sequence.tokens]
-                beam_token_ids = token_ids[-(args.generated_steps + 2) :]
+                beam_token_ids = token_ids[-(args.generated_steps + reserved) :]
                 print(
                     json.dumps(
                         {
@@ -996,7 +1005,8 @@ def main(*, quickstart: bool = False) -> None:
     if (
         not args.cot
         and args.input_len is not None
-        and args.input_len + args.generated_steps + 1 > args.max_model_len
+        and args.input_len + args.generated_steps + int(not args.no_sid_boundaries)
+        > args.max_model_len
     ):
         raise ValueError("prompt and generated tokens exceed --max-model-len")
     if args.print_beams <= 0:

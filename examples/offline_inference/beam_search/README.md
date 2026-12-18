@@ -5,6 +5,28 @@ Run `quickstart.py` with a local OneRec model. The script calls
 to compile a temporary Constraint Table that restricts generation to your
 catalog. The commands below run from the repository root in Bash.
 
+## Checkpoints without OneRec boundary tokens
+
+For direct Beam search on a compatible causal LM whose tokenizer lacks
+`<|sid_begin|>` and `<|sid_end|>`, pass `--no-sid-boundaries`. The default
+keeps both markers. With the flag, all input positions belong to the prompt
+and the generation budget covers only generated tokens. The benchmark JSON
+records the choice in `sid_boundaries`.
+
+```bash
+python examples/offline_inference/beam_search/offline_beam_search.py \
+  --model "$MODEL" --prompt "$PROMPT" --no-sid-boundaries \
+  --constraint-backend npu --execution eager --input-len 128 \
+  --batch-size 1 --beam-width 8 --generated-steps 3 \
+  --warmup-runs 3 --repeat 20 --output-json beam.json
+```
+
+Without a catalog this measures full-vocabulary generation. To restrict
+outputs to items, pass `--catalog` with triples from the checkpoint's
+vocabulary. The model must already know how to predict those item codes.
+The flag does not add model architectures or change the three-step catalog
+format. Thinking and CoT modes retain their original prompt contracts.
+
 ## Run the V1 example
 
 Install the [CUDA](../../../docs/getting_started/installation/gpu.md) or

@@ -89,6 +89,8 @@ def test_missing_input_matching_catalog_reports_the_input(
         (["--constraint-backend", "cuda", "--result-width", "2"], "NPU backend"),
         (["--enable-thinking"], "Beam Search only"),
         (["--cot"], "Beam Search only"),
+        (["--no-sid-boundaries", "--cot"], "direct Beam Search"),
+        (["--no-sid-boundaries", "--enable-thinking"], "direct Beam Search"),
     ],
 )
 def test_beam_cli_rejects_invalid_options(
@@ -130,6 +132,7 @@ def test_constrained_example_rejects_incomplete_sid_at_cli(
         assert example.parse_args().generated_steps == steps
 
 
+@pytest.mark.parametrize("boundaries", [True, False])  # type: ignore[misc]
 @pytest.mark.parametrize("with_catalog", [True, False])  # type: ignore[misc]
 @pytest.mark.parametrize("fallback_after_warmup", [False, True])  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
@@ -140,11 +143,14 @@ def test_dynamic_beam_example_wires_graphs_and_benchmark(
     tmp_path: Path,
     widths: list[int],
     graph_widths: list[int],
+    boundaries: bool,
     with_catalog: bool,
     fallback_after_warmup: bool,
 ) -> None:
     output_path = tmp_path / "benchmark.json"
     cli_args = _cli_args(tmp_path)
+    if not boundaries:
+        cli_args.append("--no-sid-boundaries")
     if with_catalog:
         (tmp_path / "prompt.txt").write_text("A custom prompt.", encoding="utf-8")
     else:
@@ -251,6 +257,7 @@ def test_dynamic_beam_example_wires_graphs_and_benchmark(
         return
     example.run(args, artifact_path if with_catalog else None)
 
+    assert params_kwargs["max_tokens"] == (5 if boundaries else 3)
     assert params_kwargs["beam_width"] == 8
     assert params_kwargs["dynamic_beam_widths"] == widths
     assert params_kwargs["result_width"] == 2
@@ -259,6 +266,7 @@ def test_dynamic_beam_example_wires_graphs_and_benchmark(
     assert config["decode_graph_widths"] == graph_widths
     assert config["decode_graph_batch_size"] == 2
     report = json.loads(output_path.read_text())
+    assert report["sid_boundaries"] is boundaries
     assert config["constraint_mode"] == ("table" if with_catalog else "none")
     if with_catalog:
         assert config["constraint_table"]["backend"] == "platform"
@@ -466,14 +474,17 @@ def test_offline_example_selects_model_runner(
 
 @pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize("length", [2, 1100])  # type: ignore[misc]
+@pytest.mark.parametrize("boundaries", [True, False])  # type: ignore[misc]
 def test_quickstart_submits_prompt_at_natural_length(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, length: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, length: int, boundaries: bool
 ) -> None:
     prompt = tmp_path / "prompt.txt"
     text = "A custom prompt."
     prompt.write_text(text, encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["example", "--model", str(tmp_path), "--prompt", str(prompt)])
     monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "1")
+    if not boundaries:
+        sys.argv.append("--no-sid-boundaries")
     tokens = list(range(length))
     submitted: list[list[int]] = []
 
@@ -483,6 +494,10 @@ def test_quickstart_submits_prompt_at_natural_length(
         return tokens if value == text else [42]
 
     def beam_search(prompts: list[dict[str, Any]], *args: Any, **kwargs: Any) -> list[Any]:
+        params = args[0]
+        assert params.begin_token == (example.BEGIN_TOKEN if boundaries else None)
+        assert params.end_token == (example.END_TOKEN if boundaries else None)
+        assert params.max_tokens == (5 if boundaries else 3)
         submitted.extend(prompt["prompt_token_ids"] for prompt in prompts)
         return [SimpleNamespace(sequences=[])]
 
@@ -505,7 +520,8 @@ def test_quickstart_submits_prompt_at_natural_length(
     example.main()
 
     assert submitted[0] == tokens
-    assert submitted[1] == ([42] * max(0, 1023 - length) + tokens[-1023:])
+    size = 1024 - int(boundaries)
+    assert submitted[1] == ([42] * max(0, size - length) + tokens[-size:])
 
 
 pytestmark = pytest.mark.cpu_test
