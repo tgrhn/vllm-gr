@@ -8,6 +8,9 @@ installed vLLM-GR version.
 
 ## Choose a benchmark
 
+For rendered text prompts and application-specific item codes, use the
+[text recommendation evaluator](text_recommendation.md).
+
 | What do you want to measure? | CUDA GPU | Ascend NPU |
 | --- | --- | --- |
 | Recommendation accuracy | Run the [accuracy benchmark](accuracy.md) with a CUDA constraint table or against a CUDA server. | Use the same [accuracy benchmark](accuracy.md) with an NPU constraint table or against an Ascend server. |
