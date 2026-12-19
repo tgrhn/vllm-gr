@@ -8,6 +8,9 @@ installed vLLM-GR version.
 
 ## Choose a benchmark
 
+See the [Ascend 950DT results](ascend_950dt_results.md) for OneRec Ad
+recall and the controlled OneRec and Qwen3 graph replay comparison.
+
 For rendered text prompts and application-specific item codes, use the
 [text recommendation evaluator](text_recommendation.md).
 
