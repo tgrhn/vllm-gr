@@ -13,6 +13,10 @@
 
 ## Ascend 950DT results
 
+**[OneRec tensor parallelism and real-data benchmarks (TP1/2/4/8)](README-vllm-gr.md)**
+— TP8 graph reached 168.11 requests/s. TP1 graph delivered the highest throughput per device.
+The single-device results below are from an earlier run.
+
 On one Ascend 950DT, **OneRec-1.7B processed 101.26 requests/s** on all
 27,677 requests in the OpenOneRec-RecIF Ad test split. Recall@32 was
 **7.56% by semantic ID** and **7.01% by product ID**. Both scores use the
