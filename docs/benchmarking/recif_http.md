@@ -1,5 +1,7 @@
 # OneRec HTTP batching on Ascend 950DT
 
+See the [full 27,677-request evaluation](recif_full.md) for ranking quality and latency at each concurrency.
+
 [Beam scheduling](../design/feature/async_scheduling.md#batch-ownership)
 admits one fixed batch at a time. The [completion route](../../vllm_gr/entrypoints/openai/completion_batch_patch.py)
 delegates ordinary single-prompt requests independently. Raising client

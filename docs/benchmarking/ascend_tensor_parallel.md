@@ -78,6 +78,8 @@ Repeat with eager and graph at each TP size. Use --limit 17 for a smoke test.
 
 ## Why the TP rankings differ
 
+See the [full RecIF evaluation](recif_full.md) for TP1 through TP8 with both eager and graph references.
+
 The original 91.48% overlap used TP1 **eager** versus TP8 **graph**.
 With both runs in graph mode, 810,281 of 885,664 top-32 slots matched
 as sets (91.49%). Only 395 requests had identical sets. Recall@32 rose
