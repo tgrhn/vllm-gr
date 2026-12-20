@@ -75,3 +75,44 @@ python benchmarks/beam_search/ascend_recif_ad.py \
 ```
 
 Repeat with eager and graph at each TP size. Use --limit 17 for a smoke test.
+
+## Why the TP rankings differ
+
+The original 91.48% overlap used TP1 **eager** versus TP8 **graph**.
+With both runs in graph mode, 810,281 of 885,664 top-32 slots matched
+as sets (91.49%). Only 395 requests had identical sets. Recall@32 rose
+on 346 rows, fell on 405 and stayed equal on 26,926. TP8 lost 72 hit
+requests overall. Mean recall dropped from 7.555% to 7.471% (−0.0847
+percentage points). Eager versus eager also yielded 91.49% overlap.
+Each TP reproduced its own ordered graph lists on all 1,024 replayed rows.
+
+On eight eager prompts, the first 64 positions had identical embeddings,
+QKV outputs and inputs to layer zero's attention output projection after
+assembling the shards. Its output differed on 81,152/131,072 elements
+(max absolute error 0.015625). On CPU, summing FP32 shard products before
+rounding to BF16 reproduced all TP1 outputs in this sample. Summing the
+already rounded NPU partial products in FP32 still differed from TP1 on
+54,784 elements. The actual distributed BF16 reduction differed from that
+last reconstruction on 72,256 elements. These counts overlap.
+
+The first beam step agreed with stable descending sort on each rank-zero
+logit tensor. Six of eight prompts exchanged one candidate at the cutoff,
+each involving a tie on at least one side. Changing the tie-break alone
+cannot restore the input logits.
+
+For a controlled eager ablation, we changed only the attention output
+and MLP down projections on the first 256 Ad requests.
+
+| TP8 projection method | Mean set overlap with TP1 eager |
+|---|---:|
+| BF16 shards and reduction | 91.25% |
+| FP32 reduction only | 91.52% |
+| FP32 projection and reduction | 91.78% |
+| Full-width BF16 projection after gathering inputs | 99.57% |
+
+The last control matched 243/256 ordered lists, 253/256 first choices
+and all 256 recall scores. Other numerical differences remain. This control
+replicates weights and gathers activations on every rank. It does not
+preserve TP memory scaling. Use the benchmark's optional
+`--full-row-reference --tp 8 --mode eager --limit 256` in a fresh process
+with spare HBM. Production workers keep their normal sharded projections.

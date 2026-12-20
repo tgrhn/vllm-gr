@@ -35,6 +35,47 @@ def score(predictions: list[str], answer: str) -> list[list[float]]:
     return metrics
 
 
+class ReferenceWorkerExtension:
+    def install_full_row_reference(self):
+        use_full_row_reference(self)
+
+
+def use_full_row_reference(worker):
+    """Diagnostic only. Reproduce the unsharded reduction order in an eager run."""
+    import torch
+    from vllm.distributed import tensor_model_parallel_all_gather
+
+    class FullRow(torch.nn.Module):
+        def __init__(self, projection):
+            super().__init__()
+            if not (
+                projection.input_is_parallel
+                and projection.reduce_results
+                and projection.tp_size > 1
+                and projection.bias is None
+                and projection.weight.dtype == torch.bfloat16
+            ):
+                raise ValueError("Expected a bias-free BF16 row-parallel projection")
+            self.return_bias = projection.return_bias
+            self.register_buffer(
+                "weight",
+                tensor_model_parallel_all_gather(
+                    projection.weight.contiguous(), dim=-1
+                ).contiguous(),
+                persistent=False,
+            )
+
+        def forward(self, x):
+            inputs = tensor_model_parallel_all_gather(x.contiguous(), dim=-1)
+            result = torch.nn.functional.linear(inputs, self.weight)
+            return (result, None) if self.return_bias else result
+
+    with torch.inference_mode():
+        for layer in worker.get_model().model.layers:
+            layer.self_attn.o_proj = FullRow(layer.self_attn.o_proj)
+            layer.mlp.down_proj = FullRow(layer.mlp.down_proj)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("model", "data", "template"):
@@ -42,7 +83,14 @@ def main() -> None:
     parser.add_argument("--tp", type=int, choices=(1, 2, 4, 8), required=True)
     parser.add_argument("--mode", choices=("eager", "graph"), required=True)
     parser.add_argument("--limit", type=int, help="Smoke test only")
+    parser.add_argument(
+        "--full-row-reference",
+        action="store_true",
+        help="Eager TP diagnostic only. Replicate attention output and MLP down weights.",
+    )
     args = parser.parse_args()
+    if args.full_row_reference and (args.mode != "eager" or args.tp == 1):
+        parser.error("--full-row-reference requires eager TP > 1")
 
     import pyarrow.parquet as pq
     from vllm.inputs import tokens_input
@@ -82,6 +130,11 @@ def main() -> None:
     with GRLLM(
         model=str(args.model.resolve()),
         tensor_parallel_size=args.tp,
+        worker_extension_cls=(
+            "benchmarks.beam_search.ascend_recif_ad.ReferenceWorkerExtension"
+            if args.full_row_reference
+            else ""
+        ),
         gr=gr,
         attention_config={"backend": "CUSTOM"},
         async_scheduling=True,
@@ -94,6 +147,8 @@ def main() -> None:
         gpu_memory_utilization=0.20,
         enforce_eager=not graph,
     ) as llm:
+        if args.full_row_reference:
+            llm.collective_rpc("install_full_row_reference")
         tokenizer = llm.get_tokenizer()
 
         def encode(i: int) -> list[int]:
@@ -147,6 +202,7 @@ def main() -> None:
         after = counters()
         report = {
             "tp": args.tp,
+            "full_row_reference": args.full_row_reference,
             "mode": args.mode,
             "requests": n,
             "requests_per_second": n / sum(seconds),
