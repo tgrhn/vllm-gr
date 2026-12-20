@@ -16,6 +16,7 @@ from vllm_gr.config.models import ConstraintBackendKind, runtime_constraint_tabl
 from vllm_gr.platforms.errors import GRDeviceRequestError
 from vllm_gr.platforms.interface import GRPlatform
 
+from . import ASCEND_WORKER_CLS
 from .admission import candidate_capacity, validate_unconstrained_steps
 from .platform import AscendPlatform, require_v2_model_runner
 from .runtime import check_runtime
@@ -87,7 +88,7 @@ class AscendGRPlatform(GRPlatform, AscendPlatform):
     supports_online_trie_reload = True
 
     def get_gr_worker_cls(self) -> str:
-        return "vllm_gr.platforms.npu.worker.AscendWorker"
+        return ASCEND_WORKER_CLS
 
     def check_and_update_gr_config(self, config) -> None:
         require_v2_model_runner(config)

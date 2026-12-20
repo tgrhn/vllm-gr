@@ -41,7 +41,9 @@ def validate_gr_execution_runtime(config: Any) -> None:
         raise ValueError("beam_search does not support partial Prefill scheduling")
     parallel = getattr(config, "parallel_config", None)
     if getattr(parallel, "tensor_parallel_size", 1) != 1:
-        if getattr(parallel, "worker_cls", None) != "vllm_gr.platforms.npu.worker.AscendWorker":
+        from vllm_gr.platforms.npu import ASCEND_WORKER_CLS
+
+        if getattr(parallel, "worker_cls", None) != ASCEND_WORKER_CLS:
             raise ValueError("Asynchronous scheduling requires TP/PP/DP/DCP/PCP=1")
         from vllm_gr.platforms.npu.platform import validate_parallel_config
 

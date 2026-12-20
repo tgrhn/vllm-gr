@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import torch
 from vllm.platforms.interface import Platform, PlatformEnum
 
-from . import require_v2_model_runner
+from . import ASCEND_WORKER_CLS, require_v2_model_runner
 
 if TYPE_CHECKING:
     from vllm.config import ParallelConfig, VllmConfig
@@ -150,7 +150,7 @@ class AscendPlatform(Platform):
         parallel = vllm_config.parallel_config
         validate_parallel_config(parallel)
         if parallel.worker_cls == "auto":
-            parallel.worker_cls = "vllm_gr.platforms.npu.worker.AscendWorker"
+            parallel.worker_cls = ASCEND_WORKER_CLS
         elif isinstance(parallel.worker_cls, str) and parallel.worker_cls.startswith(
             ("vllm_ascend.", "vllm_gr.v1.worker.npu.", "vllm_gr_ascend.")
         ):

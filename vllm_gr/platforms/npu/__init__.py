@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
 
+ASCEND_WORKER_CLS = "vllm_gr.platforms.npu.worker.AscendWorker"
+
 
 def register() -> str | None:
     """Discover an explicitly selected NPU without binding a device."""

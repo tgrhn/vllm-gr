@@ -25,6 +25,7 @@ def _execution(device: str) -> tuple[Any, list[bool]]:
     return AscendBeamExecution(runner, SimpleNamespace(beam_sid_stage_vocab=False), {}), sync
 
 
+@pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.cpu_test  # type: ignore[misc]
 def test_non_output_rank_releases_each_batch() -> None:
     execution, sync = _execution("cpu")

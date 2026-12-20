@@ -621,7 +621,7 @@ def test_worker_does_not_initialize_without_hccl(native: SimpleNamespace) -> Non
     native.npu.set_device.assert_not_called()
 
 
-@pytest.mark.parametrize("tp", [2, 4, 8])
+@pytest.mark.parametrize("tp", [2, 4, 8])  # type: ignore[misc]
 def test_tensor_parallel_worker(native: SimpleNamespace, tp: int) -> None:
     native.config.parallel_config.tensor_parallel_size = tp
     native.platform.apply_config_platform_defaults(native.config)
