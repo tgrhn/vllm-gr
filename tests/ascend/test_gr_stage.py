@@ -128,6 +128,17 @@ def test_native_gr_worker_platform_uses_upstream_attention_seam(
     assert not platforms.install_gr_platform_on_worker(config)
 
 
+def test_beam_kv_geometry_uses_local_heads(native: SimpleNamespace) -> None:
+    config = SimpleNamespace(
+        parallel_config=SimpleNamespace(tensor_parallel_size=4),
+        model_config=SimpleNamespace(
+            hf_config=SimpleNamespace(num_key_value_heads=8, head_dim=128),
+            get_num_kv_heads=lambda parallel: 8 // parallel.tensor_parallel_size,
+        ),
+    )
+    assert native.AscendGRPlatform().beam_kv_geometry(config) == (2, 128)
+
+
 @pytest.mark.parametrize("reverse_prefill", [False, True])  # type: ignore[misc]
 def test_platform_limits_and_eager_stage_receipts(
     native: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, reverse_prefill: bool
@@ -144,6 +155,7 @@ def test_platform_limits_and_eager_stage_receipts(
             max_model_len=512,
             get_vocab_size=lambda: 8,
         ),
+        parallel_config=SimpleNamespace(tensor_parallel_size=1),
         scheduler_config=SimpleNamespace(max_num_seqs=4, max_num_batched_tokens=32),
     )
     GRConfig(

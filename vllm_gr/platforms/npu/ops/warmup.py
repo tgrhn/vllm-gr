@@ -156,7 +156,7 @@ def _warmup_shape(runner, batch, widths, candidate_widths) -> None:
                 min(deployment.result_width or widths[-1], widths[-1]),
                 is_last=is_last,
                 suffix_shape=(
-                    model.hf_config.num_key_value_heads,
+                    model.get_num_kv_heads(runner.vllm_config.parallel_config),
                     len(widths) - 1,
                     model.hf_config.head_dim,
                 ),

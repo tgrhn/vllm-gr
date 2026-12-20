@@ -80,6 +80,11 @@ class AscendModelRunner:
     def _validate_model(self) -> None:
         config = self.vllm_config.model_config
         if (
+            self.vllm_config.parallel_config.tensor_parallel_size > 1
+            and config.hf_config.model_type != "qwen3"
+        ):
+            raise NotImplementedError("Ascend tensor parallelism requires a dense Qwen3 decoder")
+        if (
             config.hf_config.model_type not in ("qwen3", "qwen3_moe")
             or config.quantization is not None
         ):
@@ -169,6 +174,13 @@ class AscendModelRunner:
         gr = GRConfig.from_vllm_config(self.vllm_config)
         assert gr.beam_max_width is not None
         options = resolve_options(self.vllm_config, model=self.get_model())
+        is_output_rank = True
+        if self.vllm_config.parallel_config.tensor_parallel_size > 1:
+            from vllm.distributed import get_tensor_model_parallel_rank
+
+            if options.get("stage_lm_head"):
+                raise ValueError("Ascend TP requires full vocabulary logits, disable stage_lm_head")
+            is_output_rank = get_tensor_model_parallel_rank() == 0
         model = self.vllm_config.model_config
         batch, rows = beam_capacity(gr, self.vllm_config.scheduler_config)
         table = runtime_constraint_table(gr)
@@ -198,7 +210,7 @@ class AscendModelRunner:
                 revision=model.tokenizer_revision,
             )
         self.beam_execution = AscendBeamExecution(
-            self, gr, options, self.constraint_backend, tokenizer
+            self, gr, options, self.constraint_backend, tokenizer, is_output_rank=is_output_rank
         )
         candidate_vocab = None
         if self.constraint_backend is None:
@@ -541,7 +553,7 @@ class AscendModelRunner:
                 else logits_projection(selected)
             )
         if logits is None:
-            raise RuntimeError("Single-rank Ascend model did not produce logits")
+            raise RuntimeError("Ascend model did not produce logits on this rank")
         return logits
 
     def execute_step(

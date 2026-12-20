@@ -374,7 +374,7 @@ def test_native_runner_config_cannot_select_v1(
 @pytest.mark.parametrize(  # type: ignore[misc]
     "field,value",
     [
-        ("tensor_parallel_size", 2),
+        ("tensor_parallel_size", 3),
         ("pipeline_parallel_size", 2),
         ("data_parallel_size", 2),
         ("prefill_context_parallel_size", 2),
@@ -385,7 +385,7 @@ def test_native_runner_config_cannot_select_v1(
 def test_unsupported_parallelism(native: SimpleNamespace, field: str, value: int | bool) -> None:
     native.platform.apply_config_platform_defaults(native.config)
     setattr(native.config.parallel_config, field, value)
-    with pytest.raises(ValueError, match="single-rank"):
+    with pytest.raises(ValueError, match="TP=1/2/4/8"):
         native.platform.check_and_update_config(native.config)
 
 
@@ -621,8 +621,26 @@ def test_worker_does_not_initialize_without_hccl(native: SimpleNamespace) -> Non
     native.npu.set_device.assert_not_called()
 
 
+@pytest.mark.parametrize("tp", [2, 4, 8])
+def test_tensor_parallel_worker(native: SimpleNamespace, tp: int) -> None:
+    native.config.parallel_config.tensor_parallel_size = tp
+    native.platform.apply_config_platform_defaults(native.config)
+    native.platform.check_and_update_config(native.config)
+    worker = native.worker(native.config, tp - 1, tp - 1, "tcp://127.0.0.1:10001", False)
+    worker.init_device()
+    try:
+        init = native.distributed.init_distributed_environment.call_args.kwargs
+        assert init["world_size"] == tp
+        assert init["rank"] == init["local_rank"] == tp - 1
+        native.distributed.ensure_model_parallel_initialized.assert_called_once_with(
+            tp, 1, 1, 1, backend="hccl"
+        )
+    finally:
+        worker.shutdown()
+
+
 def test_worker_rejects_wrong_rank_and_soc(native: SimpleNamespace) -> None:
-    with pytest.raises(ValueError, match="rank 0"):
+    with pytest.raises(ValueError, match="outside the tensor parallel group"):
         make_worker(native, rank=1).init_device()
     native.npu.get_soc_version.return_value = 250
     with pytest.raises(RuntimeError, match="requires A2"):

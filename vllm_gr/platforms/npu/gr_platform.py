@@ -206,7 +206,10 @@ class AscendGRPlatform(GRPlatform, AscendPlatform):
 
     def beam_kv_geometry(self, config):
         hf = config.model_config.hf_config
-        return hf.num_key_value_heads, hf.head_dim
+        parallel = getattr(config, "parallel_config", None)
+        if getattr(parallel, "tensor_parallel_size", 1) == 1:
+            return hf.num_key_value_heads, hf.head_dim
+        return config.model_config.get_num_kv_heads(parallel), hf.head_dim
 
     def validate_constraint_backend(self, *, device, dtype, max_rows, max_top_k):
         if device.type != "npu" or dtype not in (torch.float16, torch.bfloat16):

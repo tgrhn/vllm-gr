@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
-"""Native vLLM Worker lifecycle for a single Ascend A2 device."""
+"""Native vLLM worker lifecycle for one Ascend device per rank."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from vllm_gr.v1.engine.worker_readiness import worker_backend_readiness
 from . import require_v2_model_runner
 from .memory import npu_memory_snapshot, profile_non_kv_memory
 from .model_runner import AscendModelRunner
-from .platform import require_single_rank
+from .platform import validate_parallel_config
 from .runtime import check_device, check_runtime, install_npu_allocator_compat
 
 if TYPE_CHECKING:
@@ -83,9 +83,10 @@ class AscendWorker(WorkerBase):
             runner.shutdown()
 
     def init_device(self) -> None:
-        require_single_rank(self.parallel_config)
-        if self.rank != 0:
-            raise ValueError("A single-rank Ascend Worker requires rank 0")
+        validate_parallel_config(self.parallel_config)
+        tp = self.parallel_config.tensor_parallel_size
+        if not 0 <= self.rank < tp:
+            raise ValueError("Ascend worker rank is outside the tensor parallel group")
         if self.device is not None:
             raise RuntimeError("The Ascend Worker is already initialized")
         if torch.distributed.is_initialized() or is_workspace_manager_initialized():
@@ -112,7 +113,7 @@ class AscendWorker(WorkerBase):
             self._resources.callback(destroy_model_parallel)
             with set_current_vllm_config(self.vllm_config):
                 init_distributed_environment(
-                    world_size=1,
+                    world_size=tp,
                     rank=self.rank,
                     distributed_init_method=self.distributed_init_method,
                     local_rank=self.local_rank,
@@ -120,7 +121,7 @@ class AscendWorker(WorkerBase):
                 )
                 if torch.distributed.get_backend() != "hccl":
                     raise RuntimeError("Ascend distributed initialization did not select HCCL")
-                ensure_model_parallel_initialized(1, 1, 1, 1, backend="hccl")
+                ensure_model_parallel_initialized(tp, 1, 1, 1, backend="hccl")
                 set_random_seed(self.model_config.seed)
 
                 # Account for communication allocations before budgeting KV

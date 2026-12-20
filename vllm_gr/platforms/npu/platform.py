@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
-"""Native vLLM 0.34 platform identity and single-device configuration."""
+"""Native vLLM 0.34 platform identity and Ascend configuration."""
 
 from __future__ import annotations
 
@@ -17,16 +17,16 @@ if TYPE_CHECKING:
     from vllm.v1.attention.selector import AttentionSelectorConfig
 
 
-def require_single_rank(config: ParallelConfig) -> None:
+def validate_parallel_config(config: ParallelConfig) -> None:
     if (
-        config.tensor_parallel_size != 1
+        config.tensor_parallel_size not in (1, 2, 4, 8)
         or config.pipeline_parallel_size != 1
         or config.data_parallel_size != 1
         or config.prefill_context_parallel_size != 1
         or config.decode_context_parallel_size != 1
         or config.enable_expert_parallel
     ):
-        raise ValueError("The independent Ascend backend supports single-rank execution only")
+        raise ValueError("Ascend GR supports TP=1/2/4/8, PP/DP/PCP/DCP=1 and no expert parallelism")
 
 
 class AscendPlatform(Platform):
@@ -148,7 +148,7 @@ class AscendPlatform(Platform):
 
         require_v2_model_runner(vllm_config)
         parallel = vllm_config.parallel_config
-        require_single_rank(parallel)
+        validate_parallel_config(parallel)
         if parallel.worker_cls == "auto":
             parallel.worker_cls = "vllm_gr.platforms.npu.worker.AscendWorker"
         elif isinstance(parallel.worker_cls, str) and parallel.worker_cls.startswith(

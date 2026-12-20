@@ -111,11 +111,21 @@ def _validation_frame(frame):
 
 
 class AscendBeamExecution:
-    def __init__(self, runner, gr_config, options, constraint_backend=None, tokenizer=None):
+    def __init__(
+        self,
+        runner,
+        gr_config,
+        options,
+        constraint_backend=None,
+        tokenizer=None,
+        *,
+        is_output_rank=True,
+    ):
         self.runner = runner
         self.gr_config = gr_config
         self.constraint_backend = constraint_backend
         self.stage_lm_head = bool(options.get("stage_lm_head"))
+        self._output_rank = is_output_rank
         self.sid_vocab = None
         # Only SID-only projection is session-independent. Table projections
         # belong to their concrete constraint version.
@@ -197,7 +207,7 @@ class AscendBeamExecution:
             4
             * hf.num_hidden_layers
             * rows
-            * hf.num_key_value_heads
+            * model.get_num_kv_heads(self.runner.vllm_config.parallel_config)
             * steps
             * hf.head_dim
             * torch.empty((), dtype=model.dtype).element_size()
@@ -545,6 +555,11 @@ class AscendBeamExecution:
         return self._terminal_host_buffer, event
 
     def _terminal(self, metadata, view, output):
+        # The executor only consumes the async result on TP rank zero. Other
+        # ranks must fence and release their own session before the next batch.
+        if not self._output_rank:
+            self._release()
+            return output
         packed, steps = self._pack_terminal(metadata)
         # Retain the source even if enqueue/event recording fails. Explicit
         # retirement then fences the failed stage before freeing its storage.

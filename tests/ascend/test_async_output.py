@@ -25,6 +25,23 @@ def _execution(device: str) -> tuple[Any, list[bool]]:
     return AscendBeamExecution(runner, SimpleNamespace(beam_sid_stage_vocab=False), {}), sync
 
 
+@pytest.mark.cpu_test  # type: ignore[misc]
+def test_non_output_rank_releases_each_batch() -> None:
+    execution, sync = _execution("cpu")
+    runner = execution.runner
+    execution = type(execution)(
+        runner, SimpleNamespace(beam_sid_stage_vocab=False), {}, is_output_rank=False
+    )
+    for rid in ("a", "b"):
+        runner.requests[rid] = object()
+        execution.request_ids = (rid,)
+        output = object()
+        assert execution._terminal(None, None, output) is output
+        assert execution._terminal_pending is None
+        assert not runner.requests
+    assert sync == [True, True]
+
+
 def _enqueue(
     execution: Any,
     *,
