@@ -96,3 +96,41 @@ generation steps returned all eight beams; a repeated native call reproduced
 the token IDs and cumulative log probabilities exactly. The evaluator also
 completed the two-row fixture (eight beams returned). The fixture verifies
 execution and scoring mechanics only.
+
+### Experimental recurrent beam state validation
+
+The Qwen3.5-0.8B model has 18 Gated DeltaNet layers and six full-attention
+layers. Each GDN layer needs independent convolution and recurrent states
+for every surviving beam. The experimental state storage copies selected
+parents through scratch storage before overwriting any active state slot.
+This handles duplicated parents and parent reordering.
+
+On Ascend 950DT (vLLM/vLLM-Ascend 0.34.0, BF16, TP1), native GDN operator
+tests matched independent beam outputs and states exactly, including a
+fixed-width NPU graph replay with changed parent indices.
+
+A separate model probe uses the native vLLM-Ascend worker in eager mode.
+It prefills two prompts once, selects four beams per prompt, then runs two
+persistent decode steps, gathering recurrent state and copying full-attention
+pages at each beam decision. It compares logits to full prompt recomputation
+on the same model.
+
+| Decode step | Matching argmax | Max absolute logit difference | Mean absolute logit difference |
+| --- | ---: | ---: | ---: |
+| 1 | 8/8 | 0.1875 | 0.02361 |
+| 2 | 8/8 | 0.3750 | 0.02877 |
+
+The second decision selected parents `[[1, 0, 0, 2], [1, 3, 3, 0]]`.
+The model probe covers short sequences within a single logical cache block.
+
+```bash
+VLLM_PLUGINS=ascend VLLM_WORKER_MULTIPROC_METHOD=spawn \
+VLLM_USE_V2_MODEL_RUNNER=1 python -m benchmarks.qwen.hybrid_beam_probe \
+  --model "$MODEL"
+```
+
+Use Qwen3.5-0.8B in a dedicated native vLLM-Ascend environment for the probe.
+The independent GR runtime still needs hybrid cache-group scheduling,
+native GDN prefill/decode integration and full-attention cache ownership.
+The probe does not establish end-to-end GR graph replay, throughput gains,
+or recommendation accuracy.
