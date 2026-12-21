@@ -53,3 +53,46 @@ relevant items per request. An empty target set is rejected. Check
 compact beam call, including the first call and any singleton tail calls,
 and excludes tokenization, startup, catalog loading and scoring. Use the
 [throughput benchmark](throughput.md) for performance comparisons.
+
+## Qwen3.5 text-only reference backend
+
+Qwen3 is supported by the persistent GR beam path for compatible checkpoints.
+Qwen3.5 interleaves full attention with Gated DeltaNet recurrent layers. Use
+the native vLLM-Ascend beam-search backend for Qwen3.5 text recommendation
+evaluation. Persistent GR beam branching and replay require separate support
+for recurrent-state ownership and copying.
+
+Use a native engine YAML configuration without a GR section:
+
+```yaml
+tensor_parallel_size: 1
+dtype: bfloat16
+language_model_only: true
+enforce_eager: true
+max_model_len: 512
+max_num_batched_tokens: 512
+max_num_seqs: 16
+gpu_memory_utilization: 0.25
+enable_prefix_caching: false
+```
+
+```bash
+VLLM_PLUGINS=ascend VLLM_WORKER_MULTIPROC_METHOD=spawn \
+python -m benchmarks.text_recommendation \
+  --backend native --model "$MODEL" --config qwen35.yaml \
+  --dataset requests.jsonl --catalog items.jsonl \
+  --steps 3 --beam-width 4 --batch-size 2 --cutoffs 1 4
+```
+
+Native mode returns full upstream beam outputs, scores the generated token
+suffix, and supports unconstrained fixed-length codes. GR-specific token
+boundaries, catalog-constrained decoding and compact output are unavailable
+in this mode. A base language model also needs a recommendation-specific
+checkpoint or item-code mapping for meaningful recommendation accuracy.
+
+Initial validation used Qwen3.5-0.8B on Ascend 950DT, vLLM 0.34.0, BF16,
+TP1 and eager execution. Two text prompts with beam width four and three
+generation steps returned all eight beams; a repeated native call reproduced
+the token IDs and cumulative log probabilities exactly. The evaluator also
+completed the two-row fixture (eight beams returned). The fixture verifies
+execution and scoring mechanics only.
