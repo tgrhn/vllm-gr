@@ -10,7 +10,7 @@ class HybridProbe:
 
     model_runner: Any
 
-    def persistent_probe(self, prompts, width):
+    def persistent_probe(self, prompts, width, shared_prefix_pages=False):
         from itertools import accumulate
         import torch
         from vllm.config import set_current_vllm_config
@@ -18,6 +18,7 @@ class HybridProbe:
         from vllm_ascend.worker.v2.attn_utils import build_attn_metadata
         from vllm_ascend.attention.attention_v1 import AscendAttentionState
         from vllm_ascend.ascend_forward_context import set_ascend_forward_context
+        from vllm_gr.platforms.npu.hybrid_attention_pages import HybridAttentionPages
         from vllm_gr.platforms.npu.recurrent_state import RecurrentBeamState
 
         r = self.model_runner
@@ -27,7 +28,9 @@ class HybridProbe:
         groups = r.kv_cache_config.kv_cache_groups
         full = groups[0]
         assert len(groups) > 1
-        assert max(map(len, prompts)) + 2 <= min(g.kv_cache_spec.block_size for g in groups)
+        assert cfg.cache_config.mamba_cache_mode == "none"
+        if not shared_prefix_pages:
+            assert max(map(len, prompts)) + 2 <= min(g.kv_cache_spec.block_size for g in groups)
         assert all(isinstance(g.kv_cache_spec, MambaSpec) for g in groups[1:])
         layers = cfg.compilation_config.static_forward_context
         root_states = {
@@ -41,6 +44,14 @@ class HybridProbe:
         block_size = full.kv_cache_spec.block_size
         kernel_size = r.attn_groups[0][0].kernel_block_size
         pages = block_size // kernel_size
+        full_caches = {name: r.kv_caches_by_layer[name] for name in full.layer_names}
+        attention_pages = (
+            HybridAttentionPages(
+                full_caches, list(map(len, prompts)), width, 2, block_size, kernel_size
+            )
+            if shared_prefix_pages
+            else None
+        )
 
         def forward(tokens, starts, counts, slots, prefill):
             n = len(tokens)
@@ -62,6 +73,11 @@ class HybridProbe:
                 device=device,
                 dtype=torch.int64,
             )
+            full_table = table
+            if attention_pages is not None:
+                logical_tables, physical_slots = attention_pages.metadata(starts, counts)
+                full_table = torch.tensor(logical_tables, device=device, dtype=torch.int32)
+                slotmap = torch.tensor(physical_slots, device=device, dtype=torch.int64)
             maps = torch.stack([slotmap] + [torch.zeros_like(slotmap) for g in groups[1:]])
             with set_current_vllm_config(cfg):
                 meta = build_attn_metadata(
@@ -73,7 +89,7 @@ class HybridProbe:
                     max_query_len=max(map(len, tokens)),
                     seq_lens=lengths.to(device),
                     max_seq_len=max(counts),
-                    block_tables=[table] * len(groups),
+                    block_tables=[full_table] + [table] * (len(groups) - 1),
                     slot_mappings=maps,
                     kv_cache_config=r.kv_cache_config,
                     seq_lens_cpu_upper_bound=lengths,
@@ -106,6 +122,9 @@ class HybridProbe:
                     ).float()
 
         def fork_full(parents, old_width):
+            if attention_pages is not None:
+                attention_pages.fork(parents)
+                return
             source = (
                 (torch.arange(len(prompts), device=device)[:, None] * old_width + parents + 1)
                 .flatten()
@@ -176,6 +195,15 @@ class HybridProbe:
                     for cache in bank.caches.values():
                         for plane in cache:
                             plane.zero_()
+                    if shared_prefix_pages:
+                        attention_pages = HybridAttentionPages(
+                            full_caches,
+                            list(map(len, reference_prompts)),
+                            1,
+                            1,
+                            block_size,
+                            kernel_size,
+                        )
                     ref = forward(
                         reference_prompts,
                         [0] * len(chosen),
@@ -205,14 +233,19 @@ def main():
 
     parser = argparse.ArgumentParser(description="Experimental native Qwen3.5 recurrent beam probe")
     parser.add_argument("--model", required=True)
+    parser.add_argument("--shared-prefix-pages", action="store_true")
+    parser.add_argument("--prompt-tokens", type=int)
     args = parser.parse_args()
+    if args.prompt_tokens is not None and (not args.shared_prefix_pages or args.prompt_tokens < 1):
+        parser.error("--prompt-tokens requires --shared-prefix-pages and a positive length")
+    context_len = max(512, (args.prompt_tokens or 0) + 2)
     llm = LLM(
         model=args.model,
         tensor_parallel_size=1,
         dtype="bfloat16",
         enforce_eager=True,
-        max_model_len=512,
-        max_num_batched_tokens=512,
+        max_model_len=context_len,
+        max_num_batched_tokens=max(512, 8 * ((args.prompt_tokens or 0) + 2)),
         max_num_seqs=16,
         gpu_memory_utilization=0.25,
         language_model_only=True,
@@ -227,7 +260,12 @@ def main():
             "Recommend a science fiction book after Dune:",
         ]
     ]
-    print(llm.collective_rpc("persistent_probe", args=(prompts, 4)))
+    if args.prompt_tokens is not None:
+        prompts = [
+            (p * ((args.prompt_tokens + len(p) - 1) // len(p)))[: args.prompt_tokens]
+            for p in prompts
+        ]
+    print(llm.collective_rpc("persistent_probe", args=(prompts, 4, args.shared_prefix_pages)))
 
 
 if __name__ == "__main__":

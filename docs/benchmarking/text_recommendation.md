@@ -134,3 +134,27 @@ The independent GR runtime still needs hybrid cache-group scheduling,
 native GDN prefill/decode integration and full-attention cache ownership.
 The probe does not establish end-to-end GR graph replay, throughput gains,
 or recommendation accuracy.
+
+### Experimental shared prompt pages
+
+The multi-page attention prototype reserves complete prompt blocks once per
+request. Every active beam has its own mutable suffix reservation, which
+includes any partial prompt block. Parent selection gathers only mutable
+blocks and preserves shared prefix storage. Logical block IDs and physical
+kernel-page geometry are handled independently.
+
+CPU regression tests cover duplicate and reordered parents, width changes,
+padded physical storage, multiple logical blocks and boundary-crossing token
+slot mappings. The native graph replay regression and the model probe with
+shared pages require a free Ascend device and have not been run yet.
+
+To exercise the new page ownership path in the native model probe:
+
+```bash
+VLLM_PLUGINS=ascend VLLM_WORKER_MULTIPROC_METHOD=spawn \
+VLLM_USE_V2_MODEL_RUNNER=1 python -m benchmarks.qwen.hybrid_beam_probe \
+  --model "$MODEL" --shared-prefix-pages --prompt-tokens 641
+```
+
+This configuration uses the experimental native worker adapter with
+`mamba_cache_mode=none`. It is not enabled in the independent GR executor.
